@@ -1,0 +1,275 @@
+import os
+import torch
+import numpy as np
+from torch import nn
+from torch.utils.data import DataLoader, Dataset
+from torchvision import transforms
+from torch.autograd import Variable
+from PIL import Image
+from sklearn.metrics import accuracy_score
+from tqdm import tqdm
+from mixformer import MixFormer  # Assuming MixFormer is defined in train_gpu3
+from rfm import *  # Import any additional components
+import model_big  # Assuming VggExtractor and CapsuleNet are defined here
+from torchvision.models import VGG19_Weights  # For removing warning
+from sklearn.metrics import precision_score, recall_score, f1_score, roc_auc_score, confusion_matrix
+import torch
+
+# Device Configuration
+device = torch.device("cuda:0" if torch.cuda.is_available() else "cpu")
+gpu_id = 0 if torch.cuda.is_available() else -1  # For CapsuleNet compatibility
+epochs = 10
+batch_size = 16
+
+# Define Transforms
+transform_rfmix = transforms.Compose([
+    transforms.Resize(256),
+    transforms.CenterCrop(224),
+    transforms.ToTensor(),
+    transforms.Normalize([0.5, 0.5, 0.5], [0.25, 0.25, 0.25])
+])
+
+transform_capnet = transforms.Compose([
+    transforms.Resize((265, 265)),
+    transforms.ToTensor(),
+    transforms.Normalize((0.485, 0.456, 0.406), (0.229, 0.224, 0.225))
+])
+
+class CustomDatasetWithDualTransforms(Dataset):
+    def __init__(self, real_folder, fake_folder, transform_rfmix, transform_capnet):
+        self.image_paths = []
+        self.labels = []
+
+        # Load real images
+        real_image_paths = [os.path.join(real_folder, fname) for fname in os.listdir(real_folder) if fname.endswith(('.png', '.jpg', '.jpeg'))]
+        self.image_paths.extend(real_image_paths)
+        self.labels.extend([1] * len(real_image_paths))  # Label 1 for real images
+
+        # Load fake images
+        fake_image_paths = [os.path.join(fake_folder, fname) for fname in os.listdir(fake_folder) if fname.endswith(('.png', '.jpg', '.jpeg'))]
+        self.image_paths.extend(fake_image_paths)
+        self.labels.extend([0] * len(fake_image_paths))  # Label 0 for fake images
+
+        self.transform_rfmix = transform_rfmix
+        self.transform_capnet = transform_capnet
+
+    def __len__(self):
+        return len(self.image_paths)
+
+    def __getitem__(self, idx):
+        img_path = self.image_paths[idx]
+        label = self.labels[idx]
+
+        # Load image
+        image = Image.open(img_path).convert("RGB")
+
+        # Apply transformations
+        image_rfmix = self.transform_rfmix(image)
+        image_capnet = self.transform_capnet(image)
+
+        return image_rfmix, image_capnet, label
+
+class RFmix_Capsule_Ensemble(nn.Module):
+    def __init__(self):
+        super(RFmix_Capsule_Ensemble, self).__init__()
+        self.classifier = nn.Sequential(
+            nn.Linear(512 + 8, 256),  # MixFormer (512) + CapsuleNet (8)
+            nn.ReLU(),
+            nn.Dropout(0.5),
+            nn.Linear(256, 128),
+            nn.ReLU(),
+            nn.Dropout(0.5),
+            nn.Linear(128, 2)
+        )
+
+    def forward(self, mixformer_embedding, capsnet_embedding):
+        combined_embedding = torch.cat((mixformer_embedding, capsnet_embedding), dim=1)
+        return self.classifier(combined_embedding)
+
+def hook_fn_mix(module, input, output):
+    global mix_output
+    mix_output = output.flatten(1)
+
+def hook_fn_routing_layer(module, input, output):
+    global routing_output_embedding
+    routing_output_embedding = output.view(output.size(0), -1)
+
+def compute_metrics(labels, predictions, probabilities):
+    # Compute Accuracy
+    accuracy = accuracy_score(labels, predictions)
+    
+    # Compute Precision, Recall, F1 Score
+    precision = precision_score(labels, predictions, average="weighted")
+    recall = recall_score(labels, predictions, average="weighted")
+    f1 = f1_score(labels, predictions, average="weighted")
+    
+    # Compute AUC (Area Under the Curve)
+    auc = roc_auc_score(labels, probabilities)
+    
+    # Compute Confusion Matrix
+    cm = confusion_matrix(labels, predictions)
+    
+    return accuracy, precision, recall, f1, auc, cm
+
+def main():
+    # Load datasets
+    train_dataset = CustomDatasetWithDualTransforms(
+        real_folder="D:/Hackathons/SPS/Codes/Compilation/train/real",
+        fake_folder="D:/Hackathons/SPS/Codes/Compilation/train/fake",
+        transform_rfmix=transform_rfmix,
+        transform_capnet=transform_capnet
+    )
+
+    val_dataset = CustomDatasetWithDualTransforms(
+        real_folder="D:/Hackathons/SPS/Codes/Compilation/valid/real",
+        fake_folder="D:/Hackathons/SPS/Codes/Compilation/valid/fake",
+        transform_rfmix=transform_rfmix,
+        transform_capnet=transform_capnet
+    )
+
+    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True, pin_memory=True)
+    val_loader = DataLoader(val_dataset, batch_size=batch_size, shuffle=False, pin_memory=True)
+
+    # Load Models
+    model_rfmix = MixFormer(num_classes=2).to(device)
+    model_rfmix.load_state_dict(torch.load('D:/Hackathons/SPS/Codes/Compilation/Documentation/Final_CSV/mf.pth', map_location=device))
+    model_rfmix.eval()
+
+    capnet = model_big.CapsuleNet(2, gpu_id).to(device)
+    capnet.load_state_dict(torch.load('checkpoints/binary_faceforensicspp/capsule_12.pt', map_location=device))
+    capnet.eval()
+
+    # Register hooks
+    hook1 = model_rfmix.pool.register_forward_hook(hook_fn_mix)
+    hook2 = capnet.routing_stats.register_forward_hook(hook_fn_routing_layer)
+
+    # Initialize ensemble model
+    ensemble_model = RFmix_Capsule_Ensemble().to(device)
+    criterion = nn.CrossEntropyLoss()
+    optimizer = torch.optim.Adam(ensemble_model.parameters(), lr=1e-4)
+
+    # Create VggExtractor once
+    vgg_ext = model_big.VggExtractor().to(device)
+
+    # Training Loop
+    for epoch in range(epochs):
+        # Training
+        ensemble_model.train()
+        train_loss = 0
+        train_correct = 0
+        train_total = 0
+        all_train_labels = []
+        all_train_predictions = []
+        all_train_probs = []
+
+        for images_rfmix, images_capnet, labels in tqdm(train_loader, desc=f'Epoch {epoch+1}/{epochs} - Training'):
+            images_rfmix, images_capnet, labels = images_rfmix.to(device), images_capnet.to(device), labels.to(device)
+
+            with torch.no_grad():
+                # Get MixFormer embeddings
+                _ = model_rfmix(images_rfmix)
+                mixformer_embedding = mix_output
+
+                # Get CapsuleNet embeddings
+                x = vgg_ext(images_capnet)
+                classes, class_ = capnet(x, random=True, dropout=0.05)
+                capsnet_embedding = routing_output_embedding
+
+            # Get ensemble predictions
+            logits = ensemble_model(mixformer_embedding, capsnet_embedding)
+            loss = criterion(logits, labels)
+
+            optimizer.zero_grad()
+            loss.backward()
+            optimizer.step()
+
+            train_loss += loss.item()
+            _, predicted = torch.max(logits, 1)
+            train_total += labels.size(0)
+            train_correct += (predicted == labels).sum().item()
+
+            # Store metrics for later calculation
+            all_train_labels.extend(labels.cpu().numpy())
+            all_train_predictions.extend(predicted.cpu().numpy())
+            all_train_probs.extend(torch.softmax(logits, dim=1)[:, 1].detach().cpu().numpy())
+
+        avg_train_loss = train_loss / len(train_loader)
+        train_accuracy = train_correct / train_total
+        
+        # Compute metrics for training
+        train_accuracy, train_precision, train_recall, train_f1, train_auc, train_cm = compute_metrics(
+            all_train_labels, all_train_predictions, all_train_probs)
+
+        print(f'Epoch {epoch+1}/{epochs} - Training Metrics:')
+        print(f'Train Loss: {avg_train_loss:.4f}, Train Accuracy: {train_accuracy:.4f}')
+        print(f'Train Precision: {train_precision:.4f}, Train Recall: {train_recall:.4f}')
+        print(f'Train F1 Score: {train_f1:.4f}, Train AUC: {train_auc:.4f}')
+        print(f'Train Confusion Matrix:\n{train_cm}')
+        print('----------------------------------------')
+
+        # Validation
+        ensemble_model.eval()
+        val_loss = 0
+        val_correct = 0
+        val_total = 0
+        all_val_labels = []
+        all_val_predictions = []
+        all_val_probs = []
+
+        with torch.no_grad():
+            for images_rfmix, images_capnet, labels in tqdm(val_loader, desc=f'Epoch {epoch+1}/{epochs} - Validation'):
+                images_rfmix, images_capnet, labels = images_rfmix.to(device), images_capnet.to(device), labels.to(device)
+
+                # Get MixFormer embeddings
+                _ = model_rfmix(images_rfmix)
+                mixformer_embedding = mix_output
+
+                # Get CapsuleNet embeddings
+                x = vgg_ext(images_capnet)
+                classes, class_ = capnet(x, random=False, dropout=0)
+                capsnet_embedding = routing_output_embedding
+
+                # Get ensemble predictions
+                logits = ensemble_model(mixformer_embedding, capsnet_embedding)
+                loss = criterion(logits, labels)
+
+                val_loss += loss.item()
+                _, predicted = torch.max(logits, 1)
+                val_total += labels.size(0)
+                val_correct += (predicted == labels).sum().item()
+
+                # Store metrics for later calculation
+                all_val_labels.extend(labels.cpu().numpy())
+                all_val_predictions.extend(predicted.cpu().numpy())
+                all_val_probs.extend(torch.softmax(logits, dim=1)[:, 1].cpu().numpy())
+
+        avg_val_loss = val_loss / len(val_loader)
+        val_accuracy = val_correct / val_total
+        
+        # Compute metrics for validation
+        val_accuracy, val_precision, val_recall, val_f1, val_auc, val_cm = compute_metrics(
+            all_val_labels, all_val_predictions, all_val_probs)
+
+        print(f'Epoch {epoch+1}/{epochs} - Validation Metrics:')
+        print(f'Val Loss: {avg_val_loss:.4f}, Val Accuracy: {val_accuracy:.4f}')
+        print(f'Val Precision: {val_precision:.4f}, Val Recall: {val_recall:.4f}')
+        print(f'Val F1 Score: {val_f1:.4f}, Val AUC: {val_auc:.4f}')
+        print(f'Val Confusion Matrix:\n{val_cm}')
+        print('----------------------------------------')
+
+        # Save model checkpoint
+        checkpoint_path = f'ensemble_model_epoch_{epoch+1}.pth'
+        torch.save({
+            'epoch': epoch,
+            'model_state_dict': ensemble_model.state_dict(),
+            'optimizer_state_dict': optimizer.state_dict(),
+            'train_loss': avg_train_loss,
+            'val_loss': avg_val_loss,
+        }, checkpoint_path)
+
+    # Remove hooks at the end
+    hook1.remove()
+    hook2.remove()
+
+if __name__ == "__main__":
+    main()
