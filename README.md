@@ -8,14 +8,6 @@ This repository contains the official implementation of **CapRixNetwork**, a sta
 
 ---
 
-## Authors & Affiliations
-
-* **Mohd Imran Khan**<sup>1, †</sup> (Corresponding Author) — [idz228529@iitd.ac.in](mailto:idz228529@iitd.ac.in)
-* **Syed Nabhan**<sup>2</sup> — [ph1221842@physics.iitd.ac.in](mailto:ph1221842@physics.iitd.ac.in)
-* **Aditya Limkar**<sup>3</sup> — [ph1221853@physics.iitd.ac.in](mailto:ph1221853@physics.iitd.ac.in)
-* **Trishan Singha Roy**<sup>4</sup> — [ee1230783@iitd.ac.in](mailto:ee1230783@iitd.ac.in)
-* **Aditya Gupta**<sup>5</sup> — [cs1210554@cse.iitd.ac.in](mailto:cs1210554@cse.iitd.ac.in)
-* **Monika Agrawal**<sup>6, ‡</sup> — [maggarwal@care.iitd.ernet.in](mailto:maggarwal@care.iitd.ernet.in)
 
 <sup>1</sup> Centre for Sensors, Instrumentation and Cyber Physical System Engineering (SeNSE), IIT Delhi  
 <sup>2, 3</sup> Department of Physics, IIT Delhi  
