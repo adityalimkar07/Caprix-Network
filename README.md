@@ -8,16 +8,6 @@ This repository contains the official implementation of **CapRixNetwork**, a sta
 
 ---
 
-
-<sup>1</sup> Centre for Sensors, Instrumentation and Cyber Physical System Engineering (SeNSE), IIT Delhi  
-<sup>2, 3</sup> Department of Physics, IIT Delhi  
-<sup>4</sup> Department of Electrical Engineering, IIT Delhi  
-<sup>5</sup> Department of Computer Science, IIT Delhi  
-<sup>6</sup> The Centre for Applied Research in Electronics (CARE), IIT Delhi  
-<sup>†</sup> *Postgraduate (Tutor)* | <sup>‡</sup> *Team Supervisor*
-
----
-
 ## Abstract
 
 **CapRixNetwork** introduces a unified, robust approach to image deepfake detection, leveraging **Representative Forgery Mining (RFM)**, **Mixformer**, and **Capsule Networks**. Trained on a highly imbalanced dataset, the system demonstrates robust performance in identifying real and fake images. Key innovations include specialized real-image augmentations, multi-domain feature extraction (spatial, noise, and frequency domains), normalized feature concatenation with variance scaling, and a multi-layer classifier. Experimental evaluations show a validation AUC of **0.9354**, an Equal Error Rate (EER) of **0.1135**, and a minimized Decision Cost Function (DCF) of **0.2870** at the optimal threshold of **0.0335**.
